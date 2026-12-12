@@ -221,7 +221,7 @@ Spotify only lets apps see your most recent plays, so everything before your reg
 | **Extended streaming history** (recommended) | Your whole history since you created your account | 30 days             | `Streaming_History_Audio_YYYY-YYYY_X.json` |
 | **Account data**                             | The last year only                                | 5 days              | `StreamingHistory_music_X.json`            |
 
-Choose the method matching your export, upload the files (up to 50 files, 20 MB each; not the podcast or video files of the same export) and start the import. A large history can take a day or more, because the server spreads its Spotify requests over the day to avoid being rate limited. Imported listens show up as the import goes, and you can keep using the dashboard meanwhile; the page header shows the progress.
+Choose the method matching your export, upload the files (up to 50 files, 20 MB each; not the podcast or video files of the same export) and start the import. A large history can take a day or more, because the server spreads its Spotify requests over the day to avoid being rate limited. The import itself makes no Spotify requests: listens of songs the server already knows show up as the import goes. Plays of other songs wait until the server has fetched their album, artists and length from Spotify in the background, in batches of 100 songs, and only then count in your stats. You can keep using the dashboard meanwhile; the page header shows the progress.
 
 It is best to import right after creating your account. YourSpotify recognises listens it already recorded, but a few may still be inserted twice, more often with the **Account data** method.
 

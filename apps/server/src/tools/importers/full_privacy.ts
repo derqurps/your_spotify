@@ -11,41 +11,22 @@ import {
 } from "../../database";
 import { ArtistModel, InfosModel, TrackModel } from "../../database/Models";
 import { forgetHooks } from "../../database/queries/hooked";
-import {
-  setImporterStateCurrent,
-  setImporterStateLookups,
-} from "../../database/queries/importer";
-import {
-  getIsrcLookups,
-  storeIsrcLookup,
-} from "../../database/queries/isrcMerge";
+import { setImporterStateCurrent } from "../../database/queries/importer";
+import { storePendingListens } from "../../database/queries/pendingListen";
 import { Infos } from "../../database/schemas/info";
-import {
-  RecentlyPlayedTrack,
-  SpotifyTrack,
-} from "../../database/schemas/track";
+import { PendingListen } from "../../database/schemas/pendingListen";
 import { User } from "../../database/schemas/user";
-import {
-  getReusableStoredTracks,
-  getTracksAlbumsArtists,
-  storeTrackAlbumArtist,
-} from "../../spotify/dbTools";
-import { SpotifyAPI } from "../apis/spotifyApi";
-import { artistBlacklistMark } from "../blacklist";
-import { isrcOf } from "../isrc";
 import { logger } from "../logger";
-import { minOfArray, retryPromise } from "../misc";
+import { minOfArray } from "../misc";
+import { listenFromTrack } from "../pendingListens/resolve";
 import { Unpack } from "../types";
-import { getFromCacheString, setToCacheString } from "./cache";
 import { isCloseListen } from "./duplicates";
 import {
   DUPLICATE_MS,
   ExportPlay,
   LATE_MS,
-  MIN_PLAY_MS,
   offlineStoppedAt,
   planImport,
-  playsNearListens,
   StoredListen,
   StoredTrack,
 } from "./matching";
@@ -69,6 +50,14 @@ const fullPrivacyFileSchema = z.array(
 );
 
 export type FullPrivacyItem = Unpack<z.infer<typeof fullPrivacyFileSchema>>;
+
+// A play of the export, ready to be stored: its track id and time, and how
+// long it played (kept until the track's length is known)
+export interface PlayToStore {
+  trackId: string;
+  played_at: string;
+  msPlayed: number;
+}
 
 // How many of the listens the export doesn't have the log lists
 const MAX_LISTED = 100;
@@ -102,12 +91,6 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
 
   private currentItem: number;
 
-  private spotifyApi: SpotifyAPI;
-
-  // Index of the oldest element waiting in idsToSearch, those are not stored
-  // yet so a retried import has to start from there.
-  private oldestPendingItem: number | null;
-
   // Indexes of the plays no stored listen stands for, the only ones imported
   private toImport: Set<number>;
 
@@ -116,8 +99,6 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
     this.userId = user._id.toString();
     this.elements = null;
     this.currentItem = 0;
-    this.spotifyApi = new SpotifyAPI(this.userId);
-    this.oldestPendingItem = null;
     this.toImport = new Set();
   }
 
@@ -139,81 +120,64 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
     return stopped === undefined ? content.ts : new Date(stopped).toISOString();
   };
 
-  search = async (spotifyIds: string[]) => {
-    const tracks: (SpotifyTrack | undefined)[] = [];
-    // One id at a time, so a retry does not fetch the whole batch again
-    for (const id of spotifyIds) {
-      tracks.push(
-        await retryPromise(
-          () => this.spotifyApi.getTrack(id),
-          10,
-          30,
-          "Import: Spotify track lookup",
-        ),
-      );
-    }
-    return tracks;
-  };
-
-  storeItems = async (userId: string, items: RecentlyPlayedTrack[]) => {
-    const { tracks, albums, artists, tracksBySpotifyId } = await retryPromise(
-      () =>
-        getTracksAlbumsArtists(
-          userId,
-          items.map((it) => it.track),
-        ),
-      10,
-      30,
-      "Import: preparing track metadata",
-    );
-    await storeTrackAlbumArtist({ tracks, albums, artists });
-    // Read for every batch: an import can run for days, and the poller marks
-    // listens of blacklisted artists the same way
+  // Stores the plays of the given tracks. Tracks the database knows become
+  // listens now; the others wait as pending listens until the resolver has
+  // their album, artists and duration. No Spotify request is made here.
+  storeItems = async (userId: string, items: PlayToStore[]) => {
     const user = await getUserFromField(
       "_id",
       new Types.ObjectId(userId),
       false,
     );
     const blacklistedArtists = user?.settings.blacklistedArtists ?? [];
+    const storedIds = [...new Set(items.map((item) => item.trackId))];
+    const stored = await TrackModel.find(
+      { id: { $in: storedIds } },
+      { id: 1, mergedInto: 1, album: 1, artists: 1, duration_ms: 1 },
+    ).lean();
+    const storedById = new Map(stored.map((track) => [track.id, track]));
     const finalInfos: Omit<Infos, "owner">[] = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i]!;
-      const track = tracksBySpotifyId.get(item.track.id);
+    const pending: Omit<PendingListen, "createdAt">[] = [];
+    for (const item of items) {
+      const date = new Date(item.played_at);
+      const track = storedById.get(item.trackId);
       if (!track) {
+        pending.push({
+          owner: new Types.ObjectId(userId),
+          id: item.trackId,
+          played_at: date,
+          msPlayed: item.msPlayed,
+        });
         continue;
       }
-      const date = new Date(item.played_at);
-      // A play can end next to a listen of the same track: one the plan
-      // didn't move, or a track id it didn't know that turns out to be the
-      // same track. The startup cleanup would delete one of the two anyway.
+      const canonicalId = track.mergedInto ?? track.id;
+      // A play can end next to a listen of the same track. The startup cleanup
+      // would delete one of the two anyway.
       const duplicate = await getCloseTrackId(
-        this.userId.toString(),
-        [track.id, item.track.id],
+        userId,
+        [track.id, canonicalId],
         date,
         DUPLICATE_MS / 1000,
       );
       if (
         duplicate.length > 0 ||
-        isCloseListen(finalInfos, track.id, date, DUPLICATE_MS / 1000)
+        isCloseListen(finalInfos, canonicalId, date, DUPLICATE_MS / 1000)
       ) {
-        logger.debug(
-          `${item.track.name} - ${item.track.artists[0]?.name} was duplicate`,
-        );
         continue;
       }
-      const [primaryArtist] = item.track.artists;
-      if (!primaryArtist) {
-        continue;
-      }
-      finalInfos.push({
-        played_at: date,
-        id: track.id,
-        primaryArtistId: primaryArtist.id,
-        albumId: item.track.album.id,
-        artistIds: item.track.artists.map((e) => e.id),
-        durationMs: item.track.duration_ms,
-        ...artistBlacklistMark(blacklistedArtists, primaryArtist.id),
-      });
+      finalInfos.push(
+        listenFromTrack(
+          { played_at: date, id: track.id },
+          {
+            id: track.id,
+            mergedInto: track.mergedInto,
+            album: track.album,
+            artists: track.artists,
+            duration_ms: track.duration_ms,
+          },
+          blacklistedArtists,
+        ),
+      );
     }
     // Recorded before the listens: once those are stored, a retry skips them
     // as duplicates and would never record their date.
@@ -221,16 +185,14 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
     if (min) {
       const minInfo = finalInfos[min.minIndex];
       if (minInfo) {
-        await storeFirstListenedAtIfLess(this.userId, minInfo.played_at);
+        await storeFirstListenedAtIfLess(userId, minInfo.played_at);
       }
     }
+    await storePendingListens(pending);
     // Save the progress only once the listens are stored. A retry pairs the
     // listens stored before with their plays and doesn't import them again.
-    await addTrackIdsToUser(this.userId.toString(), finalInfos);
-    await setImporterStateCurrent(
-      this.id,
-      this.oldestPendingItem ?? this.currentItem + 1,
-    );
+    await addTrackIdsToUser(userId, finalInfos);
+    await setImporterStateCurrent(this.id, this.currentItem + 1);
   };
 
   initWithJSONContent = async (content: any[]) => {
@@ -276,58 +238,6 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
       logger.error(e);
     }
     return null;
-  };
-
-  checkIdsToSearch = async (
-    idsToSearch: Record<string, string[]>,
-    items: RecentlyPlayedTrack[],
-    force = false,
-  ) => {
-    const ids = Object.keys(idsToSearch);
-    if (ids.length < 45 && !force) {
-      return idsToSearch;
-    }
-    // Tracks stored before, by the polling loop or a run that got rate
-    // limited, are not requested again.
-    const stored = await retryPromise(
-      () => getReusableStoredTracks(ids),
-      10,
-      30,
-      "Import: stored track lookup",
-    );
-    const toSearch = ids.filter((id) => !stored.has(id));
-    const searchedItems = await this.search(toSearch);
-    const searchedById = new Map(
-      toSearch.map((id, index) => [id, searchedItems[index]]),
-    );
-    for (const id of ids) {
-      const searchedItem = stored.get(id) ?? searchedById.get(id);
-      if (searchedItem === undefined) {
-        setToCacheString(this.userId.toString(), id, { exists: false });
-        continue;
-      }
-      // Keyed by the requested id, Spotify can answer with another id for
-      // relinked tracks and the file keeps referring to the requested one.
-      const playedAt = idsToSearch[id];
-      if (!playedAt) {
-        continue;
-      }
-      setToCacheString(this.userId.toString(), id, {
-        exists: true,
-        track: searchedItem,
-      });
-      playedAt.forEach((pa) => {
-        items.push({ track: searchedItem, played_at: pa });
-      });
-      logger.debug(
-        stored.has(id)
-          ? `Adding ${searchedItem.name} from the database`
-          : `Adding ${searchedItem.name} - ${searchedItem.artists[0]?.name} from data`,
-      );
-    }
-    this.oldestPendingItem = null;
-    idsToSearch = {};
-    return idsToSearch;
   };
 
   // Pairs the export's plays with the stored listens, moves listens Spotify
@@ -389,16 +299,6 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
         ...plays.map((play) => play.trackId),
       ]),
     ]);
-    // The ISRC merge stores the ISRCs it looked up only when it is applied
-    const withoutIsrc = [...tracks]
-      .filter(([, track]) => !track.isrc && !track.mergedInto)
-      .map(([id]) => id);
-    for (const [id, isrc] of await getIsrcLookups(withoutIsrc)) {
-      if (isrc) {
-        tracks.get(id)!.isrc = isrc;
-      }
-    }
-    await this.addUnknownTracks(playsNearListens(plays, listens), tracks);
     const { matched, moves, toImport, unmatched } = planImport(
       plays,
       listens,
@@ -521,63 +421,12 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
     return tracks;
   };
 
-  // Adds the ISRC Spotify gives for the plays' tracks not stored yet. Only
-  // plays of 30 s or more: shorter ones are never imported, and skipped songs
-  // would cost most of the requests. The import looks up the others when it
-  // stores their plays. Answers are stored with the ISRC merge's
-  // lookups, so a paused or retried import doesn't ask again.
-  addUnknownTracks = async (
-    plays: ExportPlay[],
-    tracks: Map<string, StoredTrack>,
-  ) => {
-    const ids = [
-      ...new Set(
-        plays
-          .filter((play) => play.msPlayed >= MIN_PLAY_MS)
-          .map((play) => play.trackId)
-          .filter((id) => !tracks.has(id)),
-      ),
-    ];
-    const isrcs = await getIsrcLookups(ids);
-    const toSearch = ids.filter((id) => !isrcs.has(id));
-    if (toSearch.length > 0) {
-      logger.info(
-        `Import: looking up ${toSearch.length} tracks that aren't stored yet`,
-      );
-    }
-    for (const [index, id] of toSearch.entries()) {
-      stopIfPauseRequested();
-      await setImporterStateLookups(this.id, {
-        done: index,
-        total: toSearch.length,
-      });
-      if (index > 0 && index % 25 === 0) {
-        logger.info(`Import: looked up ${index} of ${toSearch.length} tracks`);
-      }
-      const [track] = await this.search([id]);
-      // Kept for the import of the track's plays
-      setToCacheString(
-        this.userId.toString(),
-        id,
-        track ? { exists: true, track } : { exists: false },
-      );
-      const isrc = isrcOf(track) ?? null;
-      await storeIsrcLookup(id, isrc);
-      isrcs.set(id, isrc);
-    }
-    if (toSearch.length > 0) {
-      await setImporterStateLookups(this.id);
-    }
-    for (const [id, isrc] of isrcs) {
-      tracks.set(id, { isrc: isrc ?? undefined });
-    }
-  };
-
+  // Reads the export and stores its plays. Spotify is not asked anything: the
+  // plays of tracks the database does not know wait as pending listens, and
+  // the resolver fills in their metadata later.
   run = async (id: string) => {
     this.id = id;
-    let items: RecentlyPlayedTrack[] = [];
-    // Id of song to played_at
-    let idsToSearch: Record<string, string[]> = {};
+    let items: PlayToStore[] = [];
     if (!this.elements) {
       return false;
     }
@@ -593,37 +442,27 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
       if (!this.toImport.has(i) || !content.spotify_track_uri) {
         continue;
       }
-      const spotifyId = FullPrivacyImporter.idFromSpotifyURI(
+      const trackId = FullPrivacyImporter.idFromSpotifyURI(
         content.spotify_track_uri,
       );
-      if (!spotifyId) {
+      if (!trackId) {
         logger.warn(
           `Could not get spotify id from uri: ${content.spotify_track_uri}`,
         );
         continue;
       }
-      const item = getFromCacheString(this.userId.toString(), spotifyId);
-      if (!item) {
-        const arrayOfPlayedAt = idsToSearch[spotifyId] ?? [];
-        arrayOfPlayedAt.push(FullPrivacyImporter.playedAt(content));
-        idsToSearch[spotifyId] = arrayOfPlayedAt;
-        this.oldestPendingItem ??= i;
-        idsToSearch = await this.checkIdsToSearch(idsToSearch, items);
-      } else if (item.exists) {
-        items.push({
-          track: item.track,
-          played_at: FullPrivacyImporter.playedAt(content),
-        });
-      }
-      if (items.length >= 20) {
+      items.push({
+        trackId,
+        played_at: FullPrivacyImporter.playedAt(content),
+        msPlayed: content.ms_played,
+      });
+      if (items.length >= 500) {
         await this.storeItems(this.userId, items);
         items = [];
       }
     }
-    await this.checkIdsToSearch(idsToSearch, items, true);
     if (items.length > 0) {
       await this.storeItems(this.userId, items);
-      items = [];
     }
     return true;
   };

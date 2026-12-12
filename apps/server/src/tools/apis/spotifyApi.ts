@@ -69,6 +69,11 @@ export const requestSlowdown = new AsyncLocalStorage<BackgroundJob>();
 // before a job uses Spotify's limit again.
 export const RESUME_MARGIN_MS = 5 * 60 * 1000;
 
+// Ids per request of the batch endpoints (GET /tracks, /albums, /artists)
+export const TRACKS_BATCH = 100;
+export const ALBUMS_BATCH = 20;
+export const ARTISTS_BATCH = 50;
+
 // The slowdown overlaps the delay the queue keeps between all requests: it
 // is the shortest gap between the requests of a background job (imports, ISRC
 // lookups); their pace over the day is usually longer. Jobs start a bit slower
@@ -330,11 +335,18 @@ export class SpotifyAPI {
     return this.getItem<SpotifyTrack>(`/tracks/${id}`);
   }
 
+  // One request per batch of up to TRACKS_BATCH ids (Spotify's limit on
+  // GET /tracks). Answers keep the request's order, unavailable ones are null.
   async getTracks(spotifyIds: string[]) {
     const tracks: (SpotifyTrack | undefined)[] = [];
-    for (const id of spotifyIds) {
-      const track = await this.getTrack(id);
-      tracks.push(track);
+    for (const batch of chunk(spotifyIds, TRACKS_BATCH)) {
+      const client = await this.checkToken();
+      const res = await client.get(`/tracks?ids=${batch.join(",")}`);
+      tracks.push(
+        ...(res.data.tracks as (SpotifyTrack | null)[]).map(
+          (t) => t ?? undefined,
+        ),
+      );
     }
     return tracks;
   }
@@ -360,11 +372,17 @@ export class SpotifyAPI {
     );
   }
 
+  // One request per batch of up to ALBUMS_BATCH ids
   async getAlbums(spotifyIds: string[]) {
     const albums: (SpotifyAlbum | undefined)[] = [];
-    for (const id of spotifyIds) {
-      const album = await this.getAlbum(id);
-      albums.push(album);
+    for (const batch of chunk(spotifyIds, ALBUMS_BATCH)) {
+      const client = await this.checkToken();
+      const res = await client.get(`/albums?ids=${batch.join(",")}`);
+      albums.push(
+        ...(res.data.albums as (SpotifyAlbum | null)[]).map(
+          (a) => a ?? undefined,
+        ),
+      );
     }
     return albums;
   }
@@ -373,11 +391,17 @@ export class SpotifyAPI {
     return this.getItem<SpotifyArtist>(`/artists/${id}`);
   }
 
+  // One request per batch of up to ARTISTS_BATCH ids
   async getArtists(spotifyIds: string[]) {
     const artists: (SpotifyArtist | undefined)[] = [];
-    for (const id of spotifyIds) {
-      const artist = await this.getArtist(id);
-      artists.push(artist);
+    for (const batch of chunk(spotifyIds, ARTISTS_BATCH)) {
+      const client = await this.checkToken();
+      const res = await client.get(`/artists?ids=${batch.join(",")}`);
+      artists.push(
+        ...(res.data.artists as (SpotifyArtist | null)[]).map(
+          (a) => a ?? undefined,
+        ),
+      );
     }
     return artists;
   }

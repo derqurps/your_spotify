@@ -9,6 +9,7 @@ import { selectImportStates } from "../../../services/redux/modules/import/selec
 import { ImporterStateType } from "../../../services/redux/modules/import/types";
 import FullPrivacy from "./FullPrivacy";
 import ImportHistory from "./ImportHistory";
+import PendingLookup from "./PendingLookup";
 import Privacy from "./Privacy";
 
 import s from "./index.module.css";
@@ -75,6 +76,7 @@ export default function Importer() {
           {Component && <Component />}
         </div>
       )}
+      <PendingLookup />
       {imports.length > 0 && <ImportHistory />}
     </Section>
   );

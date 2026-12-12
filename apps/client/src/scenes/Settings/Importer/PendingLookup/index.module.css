@@ -1,0 +1,21 @@
+.pending {
+  margin-top: 16px;
+}
+
+.title {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* A muted line under the count */
+.statusNote {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.note {
+  display: block;
+  color: var(--muted);
+}

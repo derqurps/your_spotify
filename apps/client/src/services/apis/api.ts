@@ -351,6 +351,24 @@ export interface IsrcMergeState {
   importRunning: boolean;
 }
 
+// Where the lookup of the song details of a full-privacy import's plays is
+export interface PendingStatus {
+  phase:
+    | "done"
+    | "rate-limited"
+    | "quota-blocked"
+    | "budget-wait"
+    | "running"
+    | "queued";
+  until: string | null;
+  songs: number;
+  plays: number;
+  oldest: string | null;
+  resolvedSinceStart: number;
+  lastAnswerAt: string | null;
+  error: string | null;
+}
+
 export type SpotifyBlock = { until: string; kind: "ban" | "quota" };
 export type UsageSource =
   | "polling"
@@ -487,6 +505,7 @@ export const api = {
   deleteUser: (id: string) => delet(`/account/${id}`),
   isrcMerge: () => get<IsrcMergeState>("/isrc-merge"),
   spotifyUsage: () => get<SpotifyUsageResponse>("/global/spotify-usage"),
+  pendingStatus: () => get<PendingStatus>("/import/pending"),
   startIsrcMerge: () => post("/isrc-merge/start"),
   pauseIsrcMerge: () => post("/isrc-merge/pause"),
   applyIsrcMerge: (groups?: { isrc: string; trackIds: string[] }[]) =>

@@ -17,6 +17,7 @@ import {
 import { ImporterStateType } from "../tools/importers/types";
 import { logger } from "../tools/logger";
 import { logged, notAlreadyImporting, validate } from "../tools/middleware";
+import { getPendingStatus } from "../tools/pendingListens/loop";
 import { LoggedRequest } from "../tools/types";
 
 export const router = Router();
@@ -147,6 +148,13 @@ router.post("/import/pause/:id", logged, async (req, res) => {
     return;
   }
   res.status((await pauseImport(id)) ? 204 : 409).end();
+});
+
+// Where the lookup of the song details of a full-privacy import's pending plays
+// is, for the settings page
+router.get("/import/pending", logged, async (req, res) => {
+  const { user } = req as LoggedRequest;
+  res.status(200).send(await getPendingStatus(user._id.toString()));
 });
 
 router.get("/imports", logged, async (req, res) => {

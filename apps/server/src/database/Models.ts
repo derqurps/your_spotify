@@ -8,6 +8,7 @@ import { ImporterStateSchema } from "./schemas/import";
 import { InfosSchema } from "./schemas/info";
 import { IsrcLookupSchema, IsrcMergeJobSchema } from "./schemas/isrcMerge";
 import { MigrationSchema } from "./schemas/migration";
+import { PendingListenSchema } from "./schemas/pendingListen";
 import { PrivateDataSchema } from "./schemas/privateData";
 import { SpotifyLimitEventSchema } from "./schemas/spotifyLimitEvent";
 import { SpotifyUsageSchema } from "./schemas/spotifyUsage";
@@ -32,6 +33,7 @@ export const ImporterStateModel = model("ImporterState", ImporterStateSchema);
 export const PrivateDataModel = model("PrivateData", PrivateDataSchema);
 export const IsrcLookupModel = model("IsrcLookup", IsrcLookupSchema);
 export const IsrcMergeJobModel = model("IsrcMergeJob", IsrcMergeJobSchema);
+export const PendingListenModel = model("PendingListen", PendingListenSchema);
 export const SpotifyUsageModel = model("SpotifyUsage", SpotifyUsageSchema);
 export const SpotifyLimitEventModel = model(
   "SpotifyLimitEvent",
