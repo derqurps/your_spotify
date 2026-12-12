@@ -27,6 +27,7 @@ import { logger } from "../logger";
 import { wait } from "../misc";
 import { listenFromTrack } from "./resolve";
 import { pendingPhaseOf } from "./status";
+import { sleepUnlessWoken } from "./wake";
 
 export const IDLE_MS = 10 * 60 * 1000;
 const WAIT_MS = 60 * 1000;
@@ -66,7 +67,10 @@ export async function pendingLoop() {
     } catch (error) {
       waitMs = pauseFor(error);
     }
-    if (waitMs > 0) {
+    if (waitMs === IDLE_MS) {
+      // An import may store pending plays meanwhile: wakePendingLoop ends this
+      await sleepUnlessWoken(waitMs);
+    } else if (waitMs > 0) {
       await wait(waitMs);
     }
   }

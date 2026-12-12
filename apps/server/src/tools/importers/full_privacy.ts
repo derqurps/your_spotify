@@ -19,6 +19,7 @@ import { User } from "../../database/schemas/user";
 import { logger } from "../logger";
 import { minOfArray } from "../misc";
 import { listenFromTrack } from "../pendingListens/resolve";
+import { wakePendingLoop } from "../pendingListens/wake";
 import { Unpack } from "../types";
 import { isCloseListen } from "./duplicates";
 import {
@@ -189,6 +190,9 @@ export class FullPrivacyImporter implements HistoryImporter<"full-privacy"> {
       }
     }
     await storePendingListens(pending);
+    if (pending.length > 0) {
+      wakePendingLoop();
+    }
     // Save the progress only once the listens are stored. A retry pairs the
     // listens stored before with their plays and doesn't import them again.
     await addTrackIdsToUser(userId, finalInfos);
