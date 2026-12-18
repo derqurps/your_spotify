@@ -46,6 +46,7 @@ import { up as add_language_to_user } from "./migrations/1708973485302-add_langu
 import { up as remove_user_tracks } from "./migrations/1788998400000-remove_user_tracks";
 import { up as rebuild_artist_blacklist } from "./migrations/1795097848766-rebuild_artist_blacklist";
 import { up as normalize_isrcs } from "./migrations/1795287113610-normalize_isrcs";
+import { up as count_spotify_items } from "./migrations/1795373000000-count_spotify_items";
 
 function noop() {}
 
@@ -90,6 +91,10 @@ export function runMigrations() {
           down: noop,
         },
         "1795287113610-normalize_isrcs.js": { up: normalize_isrcs, down: noop },
+        "1795373000000-count_spotify_items.js": {
+          up: count_spotify_items,
+          down: noop,
+        },
       },
       stateStore: new MongoDbStore(),
     },

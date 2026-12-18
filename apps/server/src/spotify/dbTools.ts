@@ -177,13 +177,12 @@ export const storedTrackToSpotifyTrack = (track: Track): SpotifyTrack => ({
   external_ids: track.isrc ? { isrc: track.isrc } : {},
 });
 
-// Stored tracks without an ISRC are left out, fetching them again is what
-// fills in their ISRC. Merged tracks have theirs removed on purpose.
+// Every stored track is reused, with or without an ISRC, so the lookup does not
+// ask Spotify for it again. The cost: a track stored without an ISRC keeps none
+// until the poller sees it play again, because only a fetch fills it in.
+// Merged tracks are reused under the id they were merged into.
 export const getReusableStoredTracks = async (ids: string[]) => {
-  const tracks: Track[] = await TrackModel.find({
-    id: { $in: ids },
-    $or: [{ isrc: { $ne: null } }, { mergedInto: { $ne: null } }],
-  }).lean();
+  const tracks: Track[] = await TrackModel.find({ id: { $in: ids } }).lean();
   return new Map(
     tracks.map((track) => [track.id, storedTrackToSpotifyTrack(track)]),
   );

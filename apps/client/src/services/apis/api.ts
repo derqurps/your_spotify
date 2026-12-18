@@ -351,6 +351,17 @@ export interface IsrcMergeState {
   importRunning: boolean;
 }
 
+// What a browser collector file added, and what it skipped
+export interface CollectorImportResult {
+  tracks: number;
+  albums: number;
+  artists: number;
+  alreadyStored: number;
+  incomplete: number;
+  isrcDropped: number;
+  skippedRows?: number;
+}
+
 // Where the lookup of the song details of a full-privacy import's plays is
 export interface PendingStatus {
   phase:
@@ -760,6 +771,17 @@ export const api = {
       formData.append("imports", file);
     });
     return axios.post("/import/full-privacy", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
+  // A JSON export or the SQLite file the receiver writes
+  doImportCollector: (file: File) => {
+    const formData = new FormData();
+    formData.append("collector", file);
+    const path = file.name.toLowerCase().endsWith(".sqlite")
+      ? "/import/collector-sqlite"
+      : "/import/collector";
+    return axios.post<CollectorImportResult>(path, formData, {
       headers: { "Content-Type": "multipart/form-data" },
     });
   },

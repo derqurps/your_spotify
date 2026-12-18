@@ -51,6 +51,7 @@ describe("background turns", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(new Date(Date.UTC(2026, 11, 9)));
     turns.lastAdmission = 0;
+    turns.lastItems = 1;
     turns.waiters.clear();
     turns.wakes = 0;
     pauseRequests.clear();
@@ -146,6 +147,23 @@ describe("background turns", () => {
     wakeBackgroundWaiters();
     await vi.advanceTimersByTimeAsync(0);
     expect(await caught).toBeInstanceOf(BudgetExceededError);
+  });
+
+  test("a batch holds the turn for each of its items", async () => {
+    // One item every 10 s with this budget
+    await waitForBackgroundTurn(backgroundJob(3000), getUsage, 3);
+    const next = settled(waitForBackgroundTurn(backgroundJob(3000), getUsage));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(next()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(next()).toBe(true);
+  });
+
+  test("a batch that does not fit the items left is refused whole", async () => {
+    usage = { ...usage, used: 998, budget: 1000 };
+    await expect(
+      waitForBackgroundTurn(backgroundJob(3000), getUsage, 3),
+    ).rejects.toBeInstanceOf(BudgetExceededError);
   });
 
   test("a used up budget throws before waiting", async () => {

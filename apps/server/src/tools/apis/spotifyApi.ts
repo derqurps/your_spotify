@@ -101,11 +101,13 @@ export const nextSlowdownMs = (state: { slowdownMs?: number }) =>
 export class BudgetExceededError extends RateLimitedError {}
 
 // Shared by all background jobs, exported for the tests to reset:
-// lastAdmission is when the last background request was let through, waiters
+// lastAdmission is when the last background request was let through, lastItems
+// how many items it cost (a batch holds the turn for that many paces), waiters
 // wake the jobs waiting for a turn, wakes counts the wakes, so one that comes
 // while a job reads the usage still counts
 export const turns = {
   lastAdmission: 0,
+  lastItems: 1,
   waiters: new Set<() => void>(),
   wakes: 0,
 };
@@ -143,9 +145,11 @@ const sleepUnlessWoken = (ms: number) =>
 // shortcut: the ISRC lookups' pause and "an import started" are only checked
 // before a lookup, so one that waited may send one request after them; pass a
 // stop check in BackgroundJob if long waits make that matter.
+// items is what the request costs in Spotify's quota: one per id of a batch
 export async function waitForBackgroundTurn(
   job: BackgroundJob,
   getUsage = getBudgetUsage,
+  items = 1,
 ) {
   const banFactor = banFactorOf(job.slowdownMs);
   for (;;) {
@@ -155,7 +159,8 @@ export async function waitForBackgroundTurn(
     if (turns.wakes !== seenWakes) {
       continue;
     }
-    if (usage.used >= usage.budget) {
+    // The batch must fit as a whole, a batch never takes the last items over
+    if (usage.used + items > usage.budget) {
       throw new BudgetExceededError(
         usage.until ?? new Date(Date.now() + HOUR_MS),
       );
@@ -165,13 +170,14 @@ export async function waitForBackgroundTurn(
       pace === null
         ? Infinity
         : Math.max(
-            turns.lastAdmission + pace,
+            turns.lastAdmission + turns.lastItems * pace,
             job.lastTurn + Math.max(pace * banFactor, job.slowdownMs),
           );
     const now = Date.now();
     // No await between the check and the update, so two jobs never both go
     if (now >= due) {
       turns.lastAdmission = now;
+      turns.lastItems = items;
       job.lastTurn = now;
       return;
     }
@@ -200,13 +206,15 @@ export class SpotifyAPI {
     return new SpotifyReauthRequiredError(username);
   }
 
-  private async checkToken() {
+  private async checkToken(items = 1) {
     // Every request of an import comes here, also the album and artist
     // lookups while storing its listens
     stopIfPauseRequested();
     if (BACKGROUND_SOURCES.includes(requestSource.getStore() as UsageSource)) {
       await waitForBackgroundTurn(
         requestSlowdown.getStore() ?? backgroundJob(slowdownMsOf({})),
+        undefined,
+        items,
       );
     }
     const user = await getUserFromField(
@@ -340,7 +348,7 @@ export class SpotifyAPI {
   async getTracks(spotifyIds: string[]) {
     const tracks: (SpotifyTrack | undefined)[] = [];
     for (const batch of chunk(spotifyIds, TRACKS_BATCH)) {
-      const client = await this.checkToken();
+      const client = await this.checkToken(batch.length);
       const res = await client.get(`/tracks?ids=${batch.join(",")}`);
       tracks.push(
         ...(res.data.tracks as (SpotifyTrack | null)[]).map(
@@ -376,7 +384,7 @@ export class SpotifyAPI {
   async getAlbums(spotifyIds: string[]) {
     const albums: (SpotifyAlbum | undefined)[] = [];
     for (const batch of chunk(spotifyIds, ALBUMS_BATCH)) {
-      const client = await this.checkToken();
+      const client = await this.checkToken(batch.length);
       const res = await client.get(`/albums?ids=${batch.join(",")}`);
       albums.push(
         ...(res.data.albums as (SpotifyAlbum | null)[]).map(
@@ -395,7 +403,7 @@ export class SpotifyAPI {
   async getArtists(spotifyIds: string[]) {
     const artists: (SpotifyArtist | undefined)[] = [];
     for (const batch of chunk(spotifyIds, ARTISTS_BATCH)) {
-      const client = await this.checkToken();
+      const client = await this.checkToken(batch.length);
       const res = await client.get(`/artists?ids=${batch.join(",")}`);
       artists.push(
         ...(res.data.artists as (SpotifyArtist | null)[]).map(

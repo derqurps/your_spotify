@@ -7,6 +7,7 @@ import {
   budgetUsage,
   endpointOf,
   HOUR_MS,
+  itemsOfRequest,
   requestsBefore,
   summarize,
   WATCH_ERRORS,
@@ -150,6 +151,26 @@ test("the budget counts the last 24 hours and the current one, and frees up as t
   );
   // Nothing counted, nothing to wait for
   expect(budgetUsage([], now, 0).until).toStrictEqual(null);
+});
+
+test("hours with items count those, hours from before count their requests", () => {
+  const hours: UsageHour[] = [
+    { hour: new Date(current), outcomes: { ok: 1 }, items: { isrc: 100 } },
+    { hour: new Date(current - HOUR_MS), outcomes: { ok: 5 }, sources: {} },
+  ];
+  const r = budgetUsage(hours, now, 1000);
+  expect(r.used).toBe(105);
+  expect(r.background).toBe(100);
+});
+
+test("a batch request costs one item per id, other requests one", () => {
+  expect(
+    itemsOfRequest("https://api.spotify.com/v1/artists?ids=ar1,ar2,ar3"),
+  ).toBe(3);
+  expect(
+    itemsOfRequest("https://api.spotify.com/v1/tracks/4uLU6hMCjMI75M1A2tKUQC"),
+  ).toBe(1);
+  expect(itemsOfRequest("https://api.spotify.com/v1/me")).toBe(1);
 });
 
 test("endpoints lose IDs and query, other hosts keep theirs", () => {

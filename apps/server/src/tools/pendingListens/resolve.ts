@@ -5,6 +5,13 @@ import type { PendingListen } from "../../database/schemas/pendingListen";
 import type { Track } from "../../database/schemas/track";
 import { artistBlacklistMark } from "../blacklist";
 
+// How long to wait after a batch. 0 when it sent a request or stored plays,
+// so the next batch follows at once. Without either, the same batch would come
+// again without progress, so it waits.
+export function batchWaitMs(sent: boolean, handled: number, waitMs: number) {
+  return sent || handled > 0 ? 0 : waitMs;
+}
+
 // Pending plays whose track the database now has, with the id the listen
 // is stored under: the track it was merged into, if any.
 export function listenFromTrack(

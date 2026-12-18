@@ -1,4 +1,4 @@
-import { unlink } from "fs/promises";
+import { readFile, unlink } from "fs/promises";
 
 import { Request, Response, Router } from "express";
 import multer from "multer";
@@ -8,6 +8,9 @@ import {
   getImporterState,
   getUserImporterState,
 } from "../database/queries/importer";
+import { parseCollectorFile } from "../tools/collector/collector";
+import { importCollectorData } from "../tools/collector/import";
+import { readCollectorSqlite } from "../tools/collector/sqlite";
 import {
   canUserImport,
   cleanupImport,
@@ -82,6 +85,67 @@ router.post(
   notAlreadyImporting,
   upload.array("imports", 50),
   importUploadedFiles("full-privacy"),
+);
+
+// A file from the browser collector (userscript). Its data is stored at once,
+// no import state is kept, and nothing is requested from Spotify.
+router.post(
+  "/import/collector",
+  logged,
+  upload.single("collector"),
+  async (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).send({ code: "NO_FILE" });
+      return;
+    }
+    try {
+      const data = parseCollectorFile(await readFile(file.path, "utf8"));
+      if (!data) {
+        res.status(400).send({ code: "NOT_A_COLLECTOR_FILE" });
+        return;
+      }
+      res.status(200).send(await importCollectorData(data));
+    } catch (error) {
+      logger.error(error);
+      res.status(500).send({ code: "COLLECTOR_IMPORT_FAILED" });
+    } finally {
+      unlink(file.path).catch(logger.error);
+    }
+  },
+);
+
+// The SQLite file the browser collector's receiver writes (collector-receiver.mjs).
+// Rows are read as collector data and imported the same way as a JSON export.
+router.post(
+  "/import/collector-sqlite",
+  logged,
+  upload.single("collector"),
+  async (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).send({ code: "NO_FILE" });
+      return;
+    }
+    try {
+      const read = readCollectorSqlite(file.path);
+      if (!read) {
+        res.status(400).send({ code: "NOT_A_COLLECTOR_SQLITE" });
+        return;
+      }
+      res
+        .status(200)
+        .send({
+          ...(await importCollectorData(read.data)),
+          skippedRows: read.skipped,
+        });
+    } catch (error) {
+      logger.error(error);
+      res.status(500).send({ code: "COLLECTOR_IMPORT_FAILED" });
+    } finally {
+      unlink(file.path).catch(logger.error);
+    }
+  },
 );
 
 const retrySchema = z.object({ existingStateId: z.string() });

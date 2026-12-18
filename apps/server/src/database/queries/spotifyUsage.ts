@@ -10,6 +10,7 @@ import {
   DEFAULT_DAILY_BUDGET,
   endpointOf,
   HOUR_MS,
+  itemsOfRequest,
   requestsBefore,
   summarize,
   USAGE_SOURCES,
@@ -82,7 +83,7 @@ async function recordLimitEvent(
   );
   const hours = await SpotifyUsageModel.find(
     { hour: { $gte: new Date(Math.floor(from / HOUR_MS) * HOUR_MS) } },
-    { _id: 0, hour: 1, sources: 1, outcomes: 1 },
+    { _id: 0, hour: 1, sources: 1, outcomes: 1, items: 1 },
   ).lean();
   await SpotifyLimitEventModel.create({
     at: request.sentAt,
@@ -111,7 +112,13 @@ export const recordSpotifyRequest: OutcomeObserver = (
   const source = sourceOf(request.url, request.source);
   const counted = SpotifyUsageModel.updateOne(
     { hour },
-    { $inc: { [`sources.${source}`]: 1, [`outcomes.${outcome}`]: 1 } },
+    {
+      $inc: {
+        [`sources.${source}`]: 1,
+        [`outcomes.${outcome}`]: 1,
+        [`items.${source}`]: itemsOfRequest(request.url),
+      },
+    },
     { upsert: true },
   ).catch((e) => logger.warn("Could not count a Spotify request", e));
   if (!limit) {
@@ -142,7 +149,7 @@ export const getBudgetUsage = async () => {
   const [hours, prefs] = await Promise.all([
     SpotifyUsageModel.find(
       { hour: { $gte: new Date(now.getTime() - 25 * HOUR_MS) } },
-      { _id: 0, hour: 1, sources: 1, outcomes: 1 },
+      { _id: 0, hour: 1, sources: 1, outcomes: 1, items: 1 },
     ).lean(),
     GlobalPreferencesModel.findOne().lean(),
   ]);
@@ -163,7 +170,7 @@ export const getSpotifyUsage = async (
   const now = new Date();
   const hours = await SpotifyUsageModel.find(
     { hour: { $gte: new Date(now.getTime() - 91 * DAY_MS) } },
-    { _id: 0, hour: 1, sources: 1, outcomes: 1 },
+    { _id: 0, hour: 1, sources: 1, outcomes: 1, items: 1 },
   ).lean();
   const [budget, limits] = await Promise.all([
     getBudgetUsage(),

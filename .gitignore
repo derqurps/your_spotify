@@ -16,3 +16,4 @@ your_spotify_db
 
 # Test coverage reports (pnpm coverage)
 coverage/
+**.sqlite

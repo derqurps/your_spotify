@@ -209,8 +209,8 @@ const usualNote = (cell: SpotifyUsageResponse["lastHour"], what: string) => {
   );
 };
 
-// Spotify bans the app until its daily reset once a few thousand requests a
-// day are used up, so imports and duplicate lookups stay under this
+// Spotify bans the app until its daily reset once its daily limit is used up,
+// so imports and duplicate lookups stay under this (counted in items)
 function Budget({ usage }: { usage: SpotifyUsageResponse["budget"] }) {
   const dispatch = useAppDispatch();
   const [saved, setSaved] = useState(usage.budget);
@@ -246,7 +246,7 @@ function Budget({ usage }: { usage: SpotifyUsageResponse["budget"] }) {
       <SettingLine
         left={
           <>
-            {num(usage.used)} of {num(saved)} requests used in the last 24 hours
+            {num(usage.used)} of {num(saved)} items used in the last 24 hours
             {noRoom && ", none left for imports and duplicate lookups"}
           </>
         }
@@ -270,15 +270,17 @@ function Budget({ usage }: { usage: SpotifyUsageResponse["budget"] }) {
         }
       />
       <Text element="p" size="normal" greyed className={s.note}>
-        Imports and duplicate lookups spread their requests over the day, so
-        that together with polling and pages about 90% of this is used. They
-        wait while polling and pages alone use that 90%, and once all requests
-        of the last 24 hours reach the budget. Requests are counted in whole
-        hours, so the last 24 hours start at the full hour 24 hours ago. Polling
-        and pages are never held back, but the more they send, the slower
-        imports go. Spotify bans the app until the next day once its daily limit
-        is used up, and does not publish that limit. The default is 4,500, at
-        least 500; raise it at your own risk.
+        Spotify counts one item per song, album or artist a request asks for, so
+        a batch of 50 artists is 50 items; a single request is one item. Imports
+        and duplicate lookups spread their items over the day, so that together
+        with polling and pages about 90% of this is used. They wait while
+        polling and pages alone use that 90%, and once all items of the last 24
+        hours reach the budget. Items are counted in whole hours, so the last 24
+        hours start at the full hour 24 hours ago. Polling and pages are never
+        held back, but the more they send, the slower imports go. Spotify bans
+        the app until the next day once its daily limit is used up, and does not
+        publish that limit. The default is 1,000, at least 500; raise it at your
+        own risk.
       </Text>
     </Section>
   );

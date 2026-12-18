@@ -7,6 +7,7 @@ import Segmented from "../../../components/Segmented";
 import Text from "../../../components/Text";
 import { selectImportStates } from "../../../services/redux/modules/import/selector";
 import { ImporterStateType } from "../../../services/redux/modules/import/types";
+import Collector from "./Collector";
 import FullPrivacy from "./FullPrivacy";
 import ImportHistory from "./ImportHistory";
 import PendingLookup from "./PendingLookup";
@@ -74,6 +75,13 @@ export default function Importer() {
             />
           </div>
           {Component && <Component />}
+          {/* Not an import type of the server: a file from the collector */}
+          <div className={s.collector}>
+            <Text element="h3" size="big" weight="bold">
+              Browser collector
+            </Text>
+            <Collector />
+          </div>
         </div>
       )}
       <PendingLookup />

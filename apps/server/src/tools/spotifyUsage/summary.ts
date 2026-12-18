@@ -17,6 +17,9 @@ export interface UsageHour {
   hour: Date;
   sources?: Partial<Record<UsageSource, number>>;
   outcomes?: Partial<Record<RequestOutcome, number>>;
+  // Spotify items by source: a batch request for n ids is n items. Hours
+  // counted before items were stored have none, see sourceItemsOf.
+  items?: Partial<Record<UsageSource, number>>;
 }
 
 export interface SpotifyBlock {
@@ -172,10 +175,12 @@ export function summarize(
 
 export type UsageSummary = ReturnType<typeof summarize>;
 
-// Spotify allows an app a few thousand requests a day and bans it until its
-// daily reset once they are used up. Background jobs
-// stay under this many, polling and the pages are never held back.
-export const DEFAULT_DAILY_BUDGET = 4500;
+// Spotify bans the app until its daily reset once its daily quota is used up,
+// and does not publish the quota. The budget counts items: a batch request for
+// n songs, albums or artists is n items. Background jobs stay under this many,
+// polling and the pages are never held back. The default is a guess, below
+// the level that got the app banned.
+export const DEFAULT_DAILY_BUDGET = 1000;
 export const BACKGROUND_SOURCES: UsageSource[] = ["import", "isrc"];
 // A job that waited continues once this many requests are free again. An
 // import stores its songs about every 45 lookups and fetches them again after
@@ -205,6 +210,11 @@ export const backgroundPaceMs = (usage: BudgetCounts) => {
 // The requests of the hours starting in the last 24 hours and the current
 // one. Whenever Spotify's day resets, it counts no more than these. until is
 // when enough hours leave that window to free BUDGET_RESUME_ROOM requests.
+// Hours counted before items were stored only have requests, one item each
+const usedOf = (h: UsageHour) => (h.items ? total(h.items) : total(h.outcomes));
+const sourceItemsOf = (h: UsageHour, source: UsageSource) =>
+  (h.items ? h.items[source] : h.sources?.[source]) ?? 0;
+
 export function budgetUsage(hours: UsageHour[], now: Date, budget: number) {
   const currentHour = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS;
   const counted = hours
@@ -216,9 +226,9 @@ export function budgetUsage(hours: UsageHour[], now: Date, budget: number) {
   let used = 0;
   let background = 0;
   for (const h of counted) {
-    used += total(h.outcomes);
+    used += usedOf(h);
     for (const source of BACKGROUND_SOURCES) {
-      background += h.sources?.[source] ?? 0;
+      background += sourceItemsOf(h, source);
     }
   }
   let until: Date | null = null;
@@ -228,7 +238,7 @@ export function budgetUsage(hours: UsageHour[], now: Date, budget: number) {
     if (left < budget && left <= target) {
       break;
     }
-    left -= total(h.outcomes);
+    left -= usedOf(h);
     // An hour is out of the window once the hour 25 hours after it starts
     until = new Date(h.hour.getTime() + 25 * HOUR_MS);
   }
@@ -244,6 +254,13 @@ export function endpointOf(url: string) {
     .replace(/\/users\/[^/]+/, "/users/{id}")
     .replace(/\/[0-9A-Za-z]{22}(?=\/|$)/g, "/{id}");
   return host === "api.spotify.com" ? path : `${host}${path}`;
+}
+
+// The items of a request: one per id a batch endpoint (GET /tracks, /albums,
+// /artists with ids=) asks for, otherwise one
+export function itemsOfRequest(url: string) {
+  const ids = new URL(url).searchParams.get("ids");
+  return ids ? ids.split(",").length : 1;
 }
 
 // What led up to a rate limit at `at`: the requests of the hours starting in

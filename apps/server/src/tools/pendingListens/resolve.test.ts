@@ -1,6 +1,17 @@
 import { describe, expect, test } from "vitest";
 
-import { listenFromTrack } from "./resolve";
+import { batchWaitMs, listenFromTrack } from "./resolve";
+
+describe("batchWaitMs", () => {
+  test("a batch that sent a request or stored plays goes on at once", () => {
+    expect(batchWaitMs(true, 0, 60_000)).toBe(0);
+    expect(batchWaitMs(false, 2, 60_000)).toBe(0);
+  });
+
+  test("a batch without a request or progress waits, so it cannot repeat at once", () => {
+    expect(batchWaitMs(false, 0, 60_000)).toBe(60_000);
+  });
+});
 
 const track = {
   id: "t1",

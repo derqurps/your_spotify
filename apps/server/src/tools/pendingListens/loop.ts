@@ -10,6 +10,7 @@ import {
 } from "../../database/queries/pendingListen";
 import { SpotifyTrack } from "../../database/schemas/track";
 import {
+  getReusableStoredTracks,
   getTracksAlbumsArtists,
   storeTrackAlbumArtist,
 } from "../../spotify/dbTools";
@@ -25,7 +26,7 @@ import {
 } from "../apis/spotifyApi";
 import { logger } from "../logger";
 import { wait } from "../misc";
-import { listenFromTrack } from "./resolve";
+import { batchWaitMs, listenFromTrack } from "./resolve";
 import { pendingPhaseOf } from "./status";
 import { sleepUnlessWoken } from "./wake";
 
@@ -103,9 +104,10 @@ function pauseFor(error: unknown): number {
 const lookups = backgroundJob(0);
 
 // Fetches one batch of pending tracks of a user and moves their plays into the
-// listens. Returns how long to wait before the next batch. 0 only after a batch
-// went through, and a batch always sends a request, which waits for its turn
-// (waitForBackgroundTurn), so the loop cannot spin without pacing.
+// listens. Returns how long to wait before the next batch. Songs the database
+// already has are not asked for again, so a batch may send no request. Every
+// request waits for its turn (waitForBackgroundTurn), and batchWaitMs keeps a
+// batch without progress from repeating at once.
 export async function resolveBatch(
   userId: string,
   blacklistedArtists: string[],
@@ -114,6 +116,8 @@ export async function resolveBatch(
   if (trackIds.length === 0) {
     return IDLE_MS;
   }
+  const stored = await getReusableStoredTracks(trackIds);
+  const toFetch = trackIds.filter((id) => !stored.has(id));
   const api = new SpotifyAPI(userId);
   let handled = 0;
   pendingRun.runningFor = userId;
@@ -122,18 +126,23 @@ export async function resolveBatch(
       requestSlowdown.run(lookups, async () => {
         // Spotify answers null for a track it does not have: those plays are
         // dropped. The others stay pending when they can't be stored yet.
-        const answers = await api.getTracks(trackIds);
-        pendingRun.lastAnswerAt = new Date();
-        const spotifyTracks = answers.filter(
+        const answers = toFetch.length > 0 ? await api.getTracks(toFetch) : [];
+        if (toFetch.length > 0) {
+          pendingRun.lastAnswerAt = new Date();
+        }
+        const fetched = answers.filter(
           (track): track is SpotifyTrack => track !== undefined,
         );
-        const missing = trackIds.filter((_, i) => answers[i] === undefined);
+        const missing = toFetch.filter((_, i) => answers[i] === undefined);
         for (const trackId of missing) {
           await deletePendingFor(userId, trackId);
         }
         handled += missing.length;
         const { tracks, albums, artists, tracksBySpotifyId } =
-          await getTracksAlbumsArtists(userId, spotifyTracks);
+          await getTracksAlbumsArtists(userId, [
+            ...stored.values(),
+            ...fetched,
+          ]);
         await storeTrackAlbumArtist({ tracks, albums, artists });
         for (const trackId of trackIds) {
           const track = tracksBySpotifyId.get(trackId);
@@ -159,7 +168,7 @@ export async function resolveBatch(
   pendingRun.error = null;
   pendingRun.resolvedSinceStart += handled;
   logger.info(`[pending] resolved ${trackIds.length} tracks`);
-  return 0;
+  return batchWaitMs(toFetch.length > 0, handled, WAIT_MS);
 }
 
 // Where the lookup of this user's pending plays is, for the settings page
